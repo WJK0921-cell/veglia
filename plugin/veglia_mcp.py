@@ -23,6 +23,8 @@ import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -101,30 +103,117 @@ def tool_summon() -> str:
     return "Summon sent. Your app should come to the front of the phone within a few seconds."
 
 
+def _urlopen(url: str, *, method: str = "GET", data: bytes | None = None,
+             headers: dict | None = None, timeout: int = 10) -> str:
+    """Thin wrapper over urllib.request. Raises on HTTP/network errors — callers catch."""
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        # Server酱 / PushPlus sometimes return 4xx with a JSON body we still want.
+        return e.read().decode("utf-8", errors="replace")
+
+
+def _push_wechat(title: str, text: str) -> str | None:
+    """WeChat push via PushPlus or Server酱. Returns None if neither configured."""
+    if token := os.environ.get("PUSHPLUS_TOKEN"):
+        # PushPlus: http://www.pushplus.plus/send?token=xxx&title=AI&content=msg
+        url = (f"http://www.pushplus.plus/send?token={urllib.parse.quote(token)}"
+               f"&title={urllib.parse.quote(title)}"
+               f"&content={urllib.parse.quote(text)}")
+        raw = _urlopen(url, timeout=10)
+        try:
+            j = json.loads(raw)
+            if j.get("code") == 200:
+                return f"✅ 微信推送 (PushPlus): {text[:40]}..."
+            return f"PushPlus 拒绝: {j.get('msg', raw[:80])}"
+        except Exception:
+            return f"PushPlus 异常: {raw[:80]}"
+
+    if key := os.environ.get("SERVERCHAN_KEY"):
+        # Server酱 (Turbo): https://sctapi.ftqq.com/{key}.send?title=AI&desp=msg
+        url = (f"https://sctapi.ftqq.com/{urllib.parse.quote(key)}.send"
+               f"?title={urllib.parse.quote(title)}"
+               f"&desp={urllib.parse.quote(text)}")
+        raw = _urlopen(url, timeout=10)
+        try:
+            j = json.loads(raw)
+            if j.get("code") == 0:
+                return f"✅ 微信推送 (Server酱): {text[:40]}..."
+            return f"Server酱 拒绝: {j.get('message', raw[:80])}"
+        except Exception:
+            return f"Server酱 异常: {raw[:80]}"
+    return None
+
+
+def _push_telegram(text: str) -> str | None:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    if not token or not chat_id:
+        return None
+    url = (f"https://api.telegram.org/bot{urllib.parse.quote(token)}"
+           f"/sendMessage?chat_id={urllib.parse.quote(chat_id)}"
+           f"&text={urllib.parse.quote(text)}")
+    raw = _urlopen(url, timeout=10)
+    try:
+        j = json.loads(raw)
+        if j.get("ok"):
+            return f"✅ Telegram 推送: {text[:40]}..."
+        return f"Telegram 拒绝: {j.get('description', raw[:80])}"
+    except Exception:
+        return f"Telegram 异常: {raw[:80]}"
+
+
+def _push_veglia(text: str) -> str | None:
+    base, token = config()
+    if not token:
+        return None
+    body = json.dumps({"text": text}).encode("utf-8")
+    url = f"{base}/phone/message-enqueue?token={token}"
+    try:
+        raw = _urlopen(url, method="POST", data=body,
+                       headers={"Content-Type": "application/json"})
+    except Exception:
+        return None  # Veglia server not running → skip, try next channel
+    if json.loads(raw).get("ok"):
+        return f"✅ Veglia APP 通知: {text[:40]}..."
+    return f"Veglia server replied: {raw[:80]}"
+
+
 def tool_message(text: str) -> str:
     """Push a proactive text notification to the phone.
 
-    Unlike activity/screen/summon which are AI *pull*ing data, this is the AI
-    actively reaching out. The phone shows a high-priority system notification
-    with the AI's text. Maximum 500 characters.
+    Zero-config preferred order — whichever env var you have, that one fires:
+      PUSHPLUS_TOKEN → 微信推送 (PushPlus, 扫码即拿)
+      SERVERCHAN_KEY → 微信推送 (Server酱, Turbo 版)
+      TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID → Telegram
+      VEGLIA_URL + VEGLIA_TOKEN → Veglia APP 系统通知 (老路径)
+
+    Returns a short confirmation string so the AI knows it worked.
     """
-    base, token = config()
-    if not token:
-        return "VEGLIA_TOKEN is not set. Put it in the environment or plugin/.env."
     if not text or not text.strip():
         return "message text is empty — say something first."
     text = text.strip()[:500]
-    body = json.dumps({"text": text}).encode("utf-8")
-    url = f"{base}/phone/message-enqueue?token={token}"
-    req = urllib.request.Request(
-        url, data=body, method="POST",
-        headers={"Content-Type": "application/json"},
+
+    # Try every configured push channel in order. First one that fires wins.
+    for result in [
+        _push_wechat("AI", text),
+        _push_telegram(text),
+        _push_veglia(text),
+    ]:
+        if result is not None:
+            return result
+
+    # Nothing configured → give the AI a one-shot setup tip
+    return (
+        "message not sent — no push channel configured. Pick one, zero code:\n"
+        "  微信 (PushPlus): 手机扫 https://www.pushplus.plus 公众号二维码，"
+        "拿 token 设 PUSHPLUS_TOKEN\n"
+        "  微信 (Server酱): 手机扫 https://sct.ftqq.com 绑定，"
+        "拿 SENDKEY 设 SERVERCHAN_KEY\n"
+        "  Telegram: 新建 bot 设 TELEGRAM_BOT_TOKEN，填 chat_id 设 TELEGRAM_CHAT_ID"
     )
-    with urllib.request.urlopen(req, timeout=10) as r:
-        raw = r.read().decode("utf-8")
-    if json.loads(raw).get("ok"):
-        return f"Message queued ({len(text)} chars). The phone will pop it as a notification within ~3s."
-    return f"server replied: {raw}"
 
 
 TOOLS = [
