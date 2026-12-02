@@ -94,20 +94,33 @@ The screenshot capture uses Android's `AccessibilityService.takeScreenshot` (And
 2. **Phone** — build and install the app:
    ```bash
    cd android
-   ./build.sh                    # produces Veglia.apk (debug-signed; see note below)
+   ./build.sh                    # produces Veglia.apk (see signing note below)
    ```
    Install it, open it, enter your server URL + token, and enable the accessibility service when prompted.
+   Or skip the toolchain and let CI build it: push to `main` (or run the
+   **Android Release APK** workflow manually) and download the signed APK from
+   the run's *Artifacts* section.
 
 3. **AI side** — drop `server/peek.py` where your AI has a shell. `peek.py` works
    the moment the accessibility service is on. For `peek.py screen` to come back
    with an image, point the server's `VEGLIA_HOOK` at a script that delivers the
    screenshot into your AI's conversation.
 
+   If your AI client speaks MCP, `plugin/` wraps the same three actions as
+   tools (`veglia_activity`, `veglia_screen`, `veglia_summon`). See
+   [plugin/README.md](plugin/README.md).
+
 **Check it's alive:** switch apps on the phone a few times, then run `peek.py`.
 If the list is empty, the accessibility service isn't actually running — Android
 lets it look enabled in Settings while it's been killed. Toggle it off and on.
 
-> **Signing note:** `build.sh` signs with a throwaway debug key so you can side-load onto your own phone. For anything you distribute, generate and use your own release keystore.
+> **Signing note:** `build.sh` signs with your release key when these are set —
+> `SHELL_KEYSTORE_FILE` (or `SHELL_KEYSTORE_BASE64`), `SHELL_KEYSTORE_PASSWORD`,
+> `SHELL_KEY_ALIAS`, `SHELL_KEY_PASSWORD`. Passwords are handed to `apksigner`
+> through the environment, so they never reach the command line or build logs.
+> With none of them set it falls back to a throwaway debug key — fine for your
+> own phone, never for distribution. The bundled CI workflow decodes the key
+> from repository secrets and never stores it in the repo.
 
 ## Configuration
 

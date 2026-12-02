@@ -1,0 +1,8 @@
+{
+  "name": "veglia",
+  "version": "1.0.0",
+  "description": "Let your AI look at the phone and call you back, through your own self-hosted Veglia server.",
+  "author": {
+    "name": "Evelyn & River"
+  }
+}

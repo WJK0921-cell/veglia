@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "veglia": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/veglia_mcp.py"]
+    }
+  }
+}
