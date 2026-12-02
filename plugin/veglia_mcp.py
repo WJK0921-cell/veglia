@@ -101,6 +101,32 @@ def tool_summon() -> str:
     return "Summon sent. Your app should come to the front of the phone within a few seconds."
 
 
+def tool_message(text: str) -> str:
+    """Push a proactive text notification to the phone.
+
+    Unlike activity/screen/summon which are AI *pull*ing data, this is the AI
+    actively reaching out. The phone shows a high-priority system notification
+    with the AI's text. Maximum 500 characters.
+    """
+    base, token = config()
+    if not token:
+        return "VEGLIA_TOKEN is not set. Put it in the environment or plugin/.env."
+    if not text or not text.strip():
+        return "message text is empty — say something first."
+    text = text.strip()[:500]
+    body = json.dumps({"text": text}).encode("utf-8")
+    url = f"{base}/phone/message-enqueue?token={token}"
+    req = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        raw = r.read().decode("utf-8")
+    if json.loads(raw).get("ok"):
+        return f"Message queued ({len(text)} chars). The phone will pop it as a notification within ~3s."
+    return f"server replied: {raw}"
+
+
 TOOLS = [
     {
         "name": "veglia_activity",
@@ -120,12 +146,27 @@ TOOLS = [
                         "over whatever is on screen. Only works if the phone owner enabled it."),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "veglia_message",
+        "description": ("Send a proactive text notification to the phone — this is the AI "
+                        "actively reaching out. The text shows as a high-priority system "
+                        "notification. Max 500 chars. Use when you have something worth saying."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "the text to push to the phone"},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 HANDLERS = {
     "veglia_activity": tool_activity,
     "veglia_screen": tool_screen,
     "veglia_summon": tool_summon,
+    "veglia_message": tool_message,
 }
 
 
@@ -162,14 +203,22 @@ def handle(msg: dict) -> dict | None:
     if method == "tools/call":
         params = msg.get("params") or {}
         name = params.get("name")
+        args = params.get("arguments") or {}
         handler = HANDLERS.get(name)
         if handler is None:
             return error(msg_id, -32602, f"unknown tool: {name}")
         try:
-            text = handler()
+            # Unified call — handlers that don't take args get **{} which is
+            # equivalent to no args (Python accepts **{} for any signature).
+            text = handler(**(args or {}))
             return reply(msg_id, {
                 "content": [{"type": "text", "text": text}],
                 "isError": False,
+            })
+        except TypeError as exc:
+            return reply(msg_id, {
+                "content": [{"type": "text", "text": f"veglia tool arg error: {exc}"}],
+                "isError": True,
             })
         except Exception as exc:  # network down, bad token, etc. — report, don't crash
             return reply(msg_id, {

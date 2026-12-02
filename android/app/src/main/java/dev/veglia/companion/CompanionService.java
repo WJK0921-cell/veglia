@@ -5,7 +5,7 @@ import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.Service;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -14,12 +14,17 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 
+import org.json.JSONObject;
+
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Map;
 
 public class CompanionService extends Service {
     private static final String CHANNEL_ID = "veglia_companion";
+    private static final String MSG_CHANNEL_ID = "veglia_messages";
     private static final int NOTIFICATION_ID = 1;
+    private static final int MSG_NOTIFICATION_ID = 42;
     private static volatile boolean running = false;
 
     private String serverUrl;
@@ -83,14 +88,24 @@ public class CompanionService extends Service {
     private void pollLoop() {
         if (!running) return;
         try {
-            String cmd = pollServer();
-            if ("peek".equals(cmd)) {
-                ScreenshotService ss = ScreenshotService.getInstance();
-                if (ss != null) {
-                    ss.doScreenshot(serverUrl, token);
+            JSONObject cmd = pollServer();
+            if (cmd == null) {
+                // {"command": null} — nothing queued
+            } else {
+                String action = cmd.optString("action", null);
+                if ("peek".equals(action)) {
+                    ScreenshotService ss = ScreenshotService.getInstance();
+                    if (ss != null) {
+                        ss.doScreenshot(serverUrl, token);
+                    }
+                } else if ("summon".equals(action)) {
+                    summonHome();
+                } else if ("message".equals(action)) {
+                    String text = cmd.optString("text", "").trim();
+                    if (!text.isEmpty()) {
+                        showMessageNotification(text);
+                    }
                 }
-            } else if ("summon".equals(cmd)) {
-                summonHome();
             }
         } catch (Exception e) {
         }
@@ -140,7 +155,7 @@ public class CompanionService extends Service {
         }
     }
 
-    private String pollServer() throws Exception {
+    private JSONObject pollServer() throws Exception {
         String urlStr = serverUrl + "/phone/poll?token=" + token;
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setConnectTimeout(10000);
@@ -155,8 +170,18 @@ public class CompanionService extends Service {
                 int n;
                 while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
                 String body = new String(bos.toByteArray(), "UTF-8");
-                if (body.contains("\"peek\"")) return "peek";
-                if (body.contains("\"summon\"")) return "summon";
+                JSONObject json = new JSONObject(body);
+                // Server response is now the raw command dict:
+                //   {"action":"message","text":"..."}   or {"action":"peek"}   or null wrapper
+                if (json.has("action")) {
+                    return json;
+                }
+                // Back-compat: server might still wrap {"command": {...}}
+                Object maybeCmd = json.opt("command");
+                if (maybeCmd instanceof JSONObject) {
+                    return (JSONObject) maybeCmd;
+                }
+                return null;
             }
             return null;
         } finally {
@@ -170,8 +195,46 @@ public class CompanionService extends Service {
                     CHANNEL_ID, "Veglia Service",
                     NotificationManager.IMPORTANCE_LOW);
             channel.setDescription("keeps the connection alive");
-            getSystemService(NotificationManager.class).createNotificationChannel(channel);
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(channel);
+            // Separate channel for proactive messages — user can mute the
+            // low-priority foreground channel without missing AI notifications.
+            NotificationChannel msg = new NotificationChannel(
+                    MSG_CHANNEL_ID, "Veglia Messages",
+                    NotificationManager.IMPORTANCE_HIGH);
+            msg.setDescription("messages from your AI companion");
+            msg.enableLights(true);
+            msg.enableVibration(true);
+            nm.createNotificationChannel(msg);
         }
+    }
+
+    /** Show a high-priority system notification — the AI is actively reaching out. */
+    private void showMessageNotification(String text) {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pi = PendingIntent.getActivity(this, 0, openIntent, flags);
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder = new Notification.Builder(this, MSG_CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(this);
+        }
+        Notification n = builder
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Veglia")
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .build();
+        nm.notify(MSG_NOTIFICATION_ID, n);
     }
 
     private Notification buildNotification() {

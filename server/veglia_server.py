@@ -87,7 +87,8 @@ class State:
         self.data_dir = Path(data_dir).resolve()
         self.shots_dir = self.data_dir / "screenshots"
         self.shots_dir.mkdir(parents=True, exist_ok=True)
-        self.commands: list[str] = []
+        # commands queue now holds dicts so "message" can carry text
+        self.commands: list[dict] = []
         self.commands_lock = Lock()
         self.activity: list[dict] = []
         self.activity_lock = Lock()
@@ -122,7 +123,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with self.state.commands_lock:
                 cmd = self.state.commands.pop(0) if self.state.commands else None
-            self._json(200, {"command": cmd})
+            # cmd is a dict: {"action": "peek"} / {"action": "summon"} / {"action": "message", "text": "..."} or None
+            if cmd is None:
+                self._json(200, {"command": None})
+            else:
+                self._json(200, cmd)
             return
         if path == "/phone/activity":
             if not self._token_ok():
@@ -144,20 +149,40 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(403, {"error": ERR_BAD_TOKEN})
                 return
             with self.state.commands_lock:
-                self.state.commands.append("peek")
+                self.state.commands.append({"action": "peek"})
             self._json(200, {"ok": True})
             return
         if path == "/phone/summon":
             if not self._token_ok():
                 self._json(403, {"error": ERR_BAD_TOKEN})
                 return
-            # Summon jumps the queue. A screenshot is patient — it is still
-            # worth taking thirty seconds from now. Being called back is not:
-            # arriving after she has already put the phone down is the same
-            # as never arriving. So this goes to the head of the line.
             with self.state.commands_lock:
-                self.state.commands.insert(0, "summon")
+                self.state.commands.insert(0, {"action": "summon"})
             self._json(200, {"ok": True, "action": "summon"})
+            return
+        if path == "/phone/message-enqueue":
+            """Enqueue a proactive text notification for the phone.
+
+            Body: {"text": "想你了，早点睡"}
+            """
+            if not self._token_ok():
+                self._json(403, {"error": ERR_BAD_TOKEN})
+                return
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except Exception:
+                body = {}
+            text = str(body.get("text", "")).strip()
+            if not text:
+                self._json(400, {"error": "missing text"})
+                return
+            if len(text) > 500:
+                text = text[:500]
+            with self.state.commands_lock:
+                # message joins the back — it doesn't trump a pending peek
+                self.state.commands.append({"action": "message", "text": text})
+            self._json(200, {"ok": True})
             return
         if path == "/phone/screenshot":
             if not self._token_ok():
