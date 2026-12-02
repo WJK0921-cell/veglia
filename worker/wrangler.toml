@@ -1,0 +1,12 @@
+name = "veglia"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# A single KV namespace holds everything (commands queue, activity log, latest
+# screenshot). Free on Cloudflare Workers (10K requests/day).
+kv_namespaces = [
+  { binding = "VEGLIA_KV", id = "REPLACE_ME_CREATE_YOUR_OWN" }
+]
+
+# VEGLIA_TOKEN is set per-account with:
+#   wrangler secret put VEGLIA_TOKEN
