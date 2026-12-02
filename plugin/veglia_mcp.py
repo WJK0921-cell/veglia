@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import json
 import os
+import smtplib
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.mime.text import MIMEText
 from pathlib import Path
 
 SERVER_NAME = "veglia"
@@ -101,6 +103,45 @@ def tool_summon() -> str:
         return "VEGLIA_TOKEN is not set. Put it in the environment or plugin/.env."
     http_json(f"{base}/phone/summon?token={token}", method="POST")
     return "Summon sent. Your app should come to the front of the phone within a few seconds."
+
+
+def _push_email(text: str) -> str | None:
+    """Plain SMTP send. Returns None if SMTP_HOST not set — skips silently.
+
+    Common presets (all zero-install on the phone — any Android has an email app):
+      QQ邮箱: SMTP_HOST=smtp.qq.com  SMTP_PORT=465  PASSWORD=QQ邮箱里拿的"授权码"
+      163邮箱: SMTP_HOST=smtp.163.com  SMTP_PORT=465  PASSWORD=授权码
+      Gmail: SMTP_HOST=smtp.gmail.com  SMTP_PORT=465  PASSWORD=Google App Password
+      Outlook: SMTP_HOST=smtp.office365.com  SMTP_PORT=587  PASSWORD=登录密码
+    """
+    host = os.environ.get("SMTP_HOST")
+    if not host:
+        return None
+    port = int(os.environ.get("SMTP_PORT", "465"))
+    user = os.environ.get("SMTP_USER") or os.environ.get("SMTP_FROM")
+    pwd = os.environ.get("SMTP_PASSWORD")
+    to = os.environ.get("SMTP_TO") or user
+    sender = os.environ.get("SMTP_FROM_NAME", "AI")
+    if not (user and pwd and to):
+        return f"email 配置不完整: 需要 SMTP_USER / SMTP_PASSWORD / SMTP_TO"
+
+    msg = MIMEText(text, "plain", "utf-8")
+    msg["From"] = f"{sender} <{user}>"
+    msg["To"] = to
+    msg["Subject"] = f"AI: {text[:40]}"
+
+    try:
+        if port == 465:
+            s = smtplib.SMTP_SSL(host, port, timeout=10)
+        else:
+            s = smtplib.SMTP(host, port, timeout=10)
+            s.starttls()
+        s.login(user, pwd)
+        s.sendmail(user, [to], msg.as_string())
+        s.quit()
+        return f"✅ 邮件推送 → {to}: {text[:40]}..."
+    except Exception as e:
+        return f"email 发送失败: {e}"
 
 
 def _urlopen(url: str, *, method: str = "GET", data: bytes | None = None,
@@ -184,35 +225,33 @@ def _push_veglia(text: str) -> str | None:
 def tool_message(text: str) -> str:
     """Push a proactive text notification to the phone.
 
-    Zero-config preferred order — whichever env var you have, that one fires:
-      PUSHPLUS_TOKEN → 微信推送 (PushPlus, 扫码即拿)
-      SERVERCHAN_KEY → 微信推送 (Server酱, Turbo 版)
+    Zero-install, zero-app, zero-server. First configured channel wins:
+      SMTP_HOST + SMTP_USER + SMTP_PASSWORD → 邮件 (任何 Android 自带邮箱 APP 收)
       TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID → Telegram
-      VEGLIA_URL + VEGLIA_TOKEN → Veglia APP 系统通知 (老路径)
-
-    Returns a short confirmation string so the AI knows it worked.
+      PUSHPLUS_TOKEN                        → 微信 PushPlus
+      SERVERCHAN_KEY                        → 微信 Server酱
+      VEGLIA_URL + VEGLIA_TOKEN             → Veglia APP 系统通知 (需要 Veglia)
     """
     if not text or not text.strip():
         return "message text is empty — say something first."
     text = text.strip()[:500]
 
-    # Try every configured push channel in order. First one that fires wins.
     for result in [
-        _push_wechat("AI", text),
+        _push_email(text),
         _push_telegram(text),
+        _push_wechat("AI", text),
         _push_veglia(text),
     ]:
         if result is not None:
             return result
 
-    # Nothing configured → give the AI a one-shot setup tip
     return (
-        "message not sent — no push channel configured. Pick one, zero code:\n"
-        "  微信 (PushPlus): 手机扫 https://www.pushplus.plus 公众号二维码，"
-        "拿 token 设 PUSHPLUS_TOKEN\n"
-        "  微信 (Server酱): 手机扫 https://sct.ftqq.com 绑定，"
-        "拿 SENDKEY 设 SERVERCHAN_KEY\n"
-        "  Telegram: 新建 bot 设 TELEGRAM_BOT_TOKEN，填 chat_id 设 TELEGRAM_CHAT_ID"
+        "message not sent — no push channel configured. Fastest options:\n"
+        "  邮件 (任何 Android 自带邮箱 APP): 设 SMTP_HOST / SMTP_USER / SMTP_PASSWORD\n"
+        "    QQ邮箱: smtp.qq.com  465  授权码\n"
+        "    163邮箱: smtp.163.com  465  授权码\n"
+        "  Telegram: 设 TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID\n"
+        "  微信: 扫 https://www.pushplus.plus 拿 token 设 PUSHPLUS_TOKEN"
     )
 
 
